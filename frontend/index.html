@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kinetic Lyric Visualizer</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=JetBrains+Mono:wght@400;500;700&family=Playfair+Display:ital,wght@0,400;0,600;0,700;1,400;1,600&family=Syne:wght@800&display=swap"
+    rel="stylesheet"
+  />
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js" defer></script>
+  <link rel="stylesheet" href="/static/styles.css" />
+  <script src="/static/fx.js" defer></script>
+  <script src="/static/scenes.js" defer></script>
+  <script src="/static/app.js" defer></script>
+</head>
+<body data-screen="main" data-stage="standby">
+  <main id="viewport" aria-live="polite">
+    <!-- STANDBY -->
+    <section id="stage-standby" class="stage is-active" aria-label="Standby">
+      <div class="swiss-rule rule-v left-edge"></div>
+      <div class="swiss-rule rule-v mid-axis"></div>
+      <div class="swiss-rule rule-h top-band"></div>
+      <div class="swiss-rule rule-h bottom-band"></div>
+
+      <div class="standby-top-meta">
+        <span class="mono-tag" id="standby-channel">CH.01 / PRIMARY</span>
+        <span class="mono-tag">SMTC LOCAL BRIDGE</span>
+      </div>
+
+      <div class="standby-hero">
+        <div class="standby-kicker">
+          <span class="note-dot" aria-hidden="true"></span>
+          <span class="mono-tag" id="standby-status-label">WAITING FOR SPOTIFY DESKTOP</span>
+        </div>
+        <h1 class="standby-title">
+          <span class="standby-word">KINETIC</span>
+          <span class="standby-word standby-word-accent">TYPOGRAPHY</span>
+        </h1>
+        <p class="standby-sub">
+          Play any track on Spotify Desktop for Windows. Synced lyrics and 19-mode dual-screen choreography attach automatically with no API key.
+        </p>
+        <div class="standby-actions main-only">
+          <button id="standby-demo-btn" class="editorial-btn primary-btn" type="button">Start Demo</button>
+          <button id="standby-screen-btn" class="editorial-btn ghost-btn" type="button">Open 2nd Screen</button>
+        </div>
+        <div class="standby-actions secondary-only">
+          <span class="mono-tag muted-text">SECONDARY DISPLAY ARMED / AWAITING CH.01</span>
+        </div>
+      </div>
+
+      <div class="standby-foot-meta">
+        <span class="mono-tag">LRCLIB.NET</span>
+        <span class="mono-tag">19 MODES / 60FPS</span>
+      </div>
+    </section>
+
+    <!-- LOADING / FETCHING -->
+    <section id="stage-loading" class="stage" aria-label="Fetching lyrics">
+      <div class="loading-frame">
+        <div class="loading-icon-wrap" aria-hidden="true">
+          <svg class="loading-note-svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
+            <path
+              d="M26 12V43.5C24.4 42.5 22.4 42 20.2 42C15 42 11 45.2 11 49.5C11 53.8 15 57 20.2 57C25.5 57 29.5 53.8 29.5 49.5V22.5L49 18V38.5C47.4 37.5 45.4 37 43.2 37C38 37 34 40.2 34 44.5C34 48.8 38 52 43.2 52C48.5 52 52.5 48.8 52.5 44.5V6L26 12Z"
+              fill="#FF2A2A"
+            />
+          </svg>
+        </div>
+        <div class="loading-dots" aria-label="Loading">
+          <span class="l-dot"></span>
+          <span class="l-dot"></span>
+          <span class="l-dot"></span>
+        </div>
+        <div class="loading-track-meta">
+          <div class="loading-track-title" id="loading-track-title">FETCHING LYRICS</div>
+          <div class="loading-track-artist mono-tag" id="loading-track-artist">LRCLIB SYNC</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- AMBIENT FALLBACK (NO SYNCED LYRICS / PLAIN) -->
+    <section id="stage-ambient" class="stage" aria-label="Track info">
+      <div class="swiss-rule rule-v mid-axis ambient-rule"></div>
+      <div class="ambient-layout stage-camera">
+        <div class="ambient-index-col">
+          <span class="mono-tag ambient-badge" id="ambient-status-badge">NO SYNCED LYRICS</span>
+          <div class="ambient-meta-stack">
+            <div class="ambient-title" id="ambient-title">TRACK</div>
+            <div class="ambient-artist" id="ambient-artist">ARTIST</div>
+            <div class="ambient-album mono-tag" id="ambient-album"></div>
+          </div>
+          <div class="ambient-progress-wrap">
+            <div class="ambient-progress-track">
+              <div class="ambient-progress-fill" id="ambient-progress-fill"></div>
+            </div>
+            <div class="ambient-time mono-tag" id="ambient-time">00:00 / 00:00</div>
+          </div>
+        </div>
+        <div class="ambient-lyric-col">
+          <div class="ambient-plain-scroll" id="ambient-plain-text"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ALL KINETIC SCENES MOUNTED BY scenes.js -->
+    <div id="dynamic-stages"></div>
+
+    <!-- 60FPS PROCEDURAL VISUAL ASSET LAYER -->
+    <canvas id="fx-canvas" aria-hidden="true"></canvas>
+  </main>
+
+  <!-- SLEEK AUTO-HIDING FLOATING PILL BAR (MAIN SCREEN) -->
+  <footer id="hud-bar" class="hud-bar hud-pill" role="toolbar" aria-label="Visualizer controls">
+    <div class="pill-meta">
+      <span class="hud-dot" id="hud-conn-dot" title="WebSocket status"></span>
+      <span class="hud-track" id="hud-track-title">STANDBY</span>
+      <span class="hud-time mono-tag" id="hud-time">00:00 / 00:00</span>
+      <button id="hud-vibe-chip" class="hud-vibe-chip mono-tag" type="button" title="Detected Vibe (click in Demo to cycle Hype / Sad / Chill)">VIBE: —</button>
+    </div>
+    <span class="pill-sep" aria-hidden="true"></span>
+    <div class="pill-transport" aria-label="Playback controls">
+      <button id="btn-media-prev" class="pill-icon-btn" type="button" title="Previous Track / Scene" aria-label="Previous track">
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true">
+          <rect x="2" y="3" width="1.8" height="10"></rect>
+          <path d="M13.5 3.2L5.2 8l8.3 4.8V3.2z"></path>
+        </svg>
+      </button>
+      <button id="btn-media-playpause" class="pill-icon-btn pill-play-btn" type="button" title="Play / Pause (Space)" aria-label="Play or pause">
+        <svg class="icon-play" viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true">
+          <path d="M4.5 2.8L13.2 8l-8.7 5.2V2.8z"></path>
+        </svg>
+        <svg class="icon-pause" viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true">
+          <rect x="3.5" y="2.8" width="3" height="10.4"></rect>
+          <rect x="9.5" y="2.8" width="3" height="10.4"></rect>
+        </svg>
+      </button>
+      <button id="btn-media-next" class="pill-icon-btn" type="button" title="Next Track / Scene" aria-label="Next track">
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true">
+          <rect x="12.2" y="3" width="1.8" height="10"></rect>
+          <path d="M2.5 3.2L10.8 8l-8.3 4.8V3.2z"></path>
+        </svg>
+      </button>
+    </div>
+    <span class="pill-sep" aria-hidden="true"></span>
+    <div class="pill-actions">
+      <button id="btn-demo-toggle" class="hud-btn" type="button" title="Toggle Demo Mode (D)">DEMO</button>
+      <button id="btn-secondary-launch" class="hud-btn" type="button" title="Open Secondary Screen (2)">
+        <span class="peer-dot" id="hud-peer-dot"></span>2ND
+      </button>
+      <button id="btn-fullscreen" class="hud-btn browser-only-btn" type="button" title="Toggle Fullscreen (F)">FS</button>
+      <button id="btn-dismiss" class="pill-close-btn" type="button" title="Hide Visualizer (Esc)" aria-label="Hide visualizer">
+        <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square" aria-hidden="true">
+          <path d="M3.5 3.5l9 9M12.5 3.5l-9 9"></path>
+        </svg>
+        <span class="pill-esc-label">ESC</span>
+      </button>
+    </div>
+  </footer>
+
+  <!-- QUIET AUTO-HIDING CORNER BADGE (SECONDARY SCREEN) -->
+  <div id="sec-hud-badge" class="sec-hud-badge">
+    <span class="hud-dot" id="sec-conn-dot"></span>
+    <span class="mono-tag">CH.02</span>
+    <button id="btn-sec-fullscreen" class="hud-btn" type="button">FS</button>
+  </div>
+</body>
+</html>
