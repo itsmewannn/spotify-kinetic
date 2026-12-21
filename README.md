@@ -6,9 +6,11 @@ Built as a silent native desktop app (Edge WebView2 + System Tray) with a **Vibe
 
 ---
 
-## 1-Line PowerShell Install (Windows 10/11)
+## Installation (Windows 10/11)
 
-Open PowerShell and run:
+### Option A: 1-Line PowerShell Install (Recommended)
+
+Open **PowerShell** (not CMD) and run:
 
 ```powershell
 irm https://raw.githubusercontent.com/itsmewannn/spotify-kinetic/main/install.ps1 | iex
@@ -16,10 +18,37 @@ irm https://raw.githubusercontent.com/itsmewannn/spotify-kinetic/main/install.ps
 
 The installer will automatically:
 1. Check for Python 3.10+ (and silently install Python 3.11 via `winget` if missing).
-2. Download the latest release into `%LOCALAPPDATA%\SpotifyKinetic` (no `git` required).
-3. Create an isolated `.venv` and install all dependencies.
-4. Add a **Desktop** shortcut and a **Windows Startup** shortcut (`shell:startup`).
-5. Launch the visualizer invisibly in your Windows System Tray.
+2. Check for Microsoft Edge WebView2 Runtime (auto-installs via `winget` if missing on Windows 10, with automatic browser fallback).
+3. Download the latest release into `%LOCALAPPDATA%\SpotifyKinetic` (no `git` required).
+4. Create an isolated `.venv` and install all dependencies.
+5. Add a **Desktop** shortcut and a **Windows Startup** shortcut (`shell:startup`).
+6. Launch the visualizer invisibly in your Windows System Tray.
+
+### Option B: Manual `git clone` Install (PowerShell / CMD)
+
+```bat
+git clone https://github.com/itsmewannn/spotify-kinetic.git
+cd spotify-kinetic
+start.bat
+```
+
+### Run Using a Specific Spotify Link (`--url` / Interactive Paste)
+
+If you want to preview a specific Spotify track directly (no Spotify Desktop required):
+
+```powershell
+# CLI flag (recommended — ALWAYS wrap URLs with quotes because of "&")
+.\.venv\Scripts\python.exe main.py --url "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT"
+
+# Safe interactive terminal paste prompt (Ctrl+V / Shift+Insert / right-click)
+.\.venv\Scripts\python.exe main.py --interactive
+
+# Check Python, packages, Edge WebView2, and LRCLIB connectivity
+.\.venv\Scripts\python.exe main.py --check
+
+# Force default browser mode instead of Edge WebView2
+.\.venv\Scripts\python.exe main.py --browser
+```
 
 ### Uninstall
 

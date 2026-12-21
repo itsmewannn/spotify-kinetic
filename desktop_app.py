@@ -5,11 +5,18 @@ import asyncio
 import ctypes
 from ctypes import wintypes
 import logging
+import socket
 import sys
 import threading
 import time
+import webbrowser
 from pathlib import Path
 from typing import Any
+
+try:
+    import winreg
+except ImportError:
+    winreg = None  # type: ignore[assignment]
 
 import httpx
 import pystray
@@ -67,9 +74,55 @@ def _acquire_single_instance_mutex() -> tuple[Any, bool]:
     return handle, already_running
 
 
-def _notify_existing_instance_show() -> None:
+WEBVIEW2_CLIENT_GUID = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+
+
+def is_webview2_installed() -> bool:
+    """Detect Microsoft Edge WebView2 Runtime via Windows Registry."""
+    if winreg is None:
+        return False
+    subkeys = (
+        rf"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{WEBVIEW2_CLIENT_GUID}",
+        rf"SOFTWARE\Microsoft\EdgeUpdate\Clients\{WEBVIEW2_CLIENT_GUID}",
+    )
+    for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+        for subkey in subkeys:
+            try:
+                with winreg.OpenKey(hive, subkey) as key:
+                    val, _ = winreg.QueryValueEx(key, "pv")
+                    if val and str(val).strip() and str(val).strip() != "0.0.0.0":
+                        return True
+            except OSError:
+                continue
+    return False
+
+
+def _find_available_port(
+    host: str = HOST, preferred: int = PORT, max_tries: int = 20
+) -> int:
+    for offset in range(max_tries):
+        candidate = preferred + offset
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            try:
+                sock.bind((host, candidate))
+                return candidate
+            except OSError:
+                continue
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind((host, 0))
+        return int(sock.getsockname()[1])
+
+
+def _notify_existing_instance_show(
+    url_to_load: str | None = None, base_url: str = BASE_URL
+) -> None:
+    if url_to_load:
+        try:
+            httpx.post(f"{base_url}/api/url", json={"url": url_to_load}, timeout=12.0)
+        except Exception:
+            pass
     try:
-        httpx.post(f"{BASE_URL}/api/window/show", timeout=1.2)
+        httpx.post(f"{base_url}/api/window/show", timeout=1.2)
     except Exception:
         pass
 
@@ -396,6 +449,30 @@ class DesktopAppManager:
             )
         self._update_tray_menu()
 
+    def load_url(self, raw_url: str) -> None:
+        loop = controller.event_loop
+        if loop is None:
+            return
+
+        def _run() -> None:
+            fut = asyncio.run_coroutine_threadsafe(
+                controller.load_url_track(raw_url), loop
+            )
+            try:
+                info = fut.result(timeout=20.0)
+                track = info.get("track") or {}
+                logging.info(
+                    "URL track loaded: %s - %s (lyrics=%s)",
+                    track.get("artist", ""),
+                    track.get("title", ""),
+                    info.get("lyrics_status", "none"),
+                )
+            except Exception as exc:
+                logging.error("Failed to load Spotify URL '%s': %s", raw_url, exc)
+                print(f"[Error] Gagal memuat link Spotify: {exc}", flush=True)
+
+        threading.Thread(target=_run, daemon=True, name="UrlLoaderThread").start()
+
     def quit_app(self) -> None:
         with self._lock:
             if self.quitting:
@@ -421,11 +498,11 @@ class DesktopAppManager:
                 pass
 
 
-def _wait_for_server(timeout_sec: float = 8.0) -> bool:
+def _wait_for_server(base_url: str = BASE_URL, timeout_sec: float = 8.0) -> bool:
     deadline = time.monotonic() + timeout_sec
     while time.monotonic() < deadline:
         try:
-            r = httpx.get(f"{BASE_URL}/api/health", timeout=0.6)
+            r = httpx.get(f"{base_url}/api/health", timeout=0.6)
             if r.status_code == 200:
                 return True
         except Exception:
@@ -441,7 +518,9 @@ def _ordered_screens() -> list[Any]:
     return sorted(screens, key=lambda s: (0 if (s.x == 0 and s.y == 0) else 1, s.x, s.y))
 
 
-def _create_visualizer_windows(manager: DesktopAppManager, js_api: JsApi) -> list[Any]:
+def _create_visualizer_windows(
+    manager: DesktopAppManager, js_api: JsApi, base_url: str = BASE_URL
+) -> list[Any]:
     screens = _ordered_screens()
     windows: list[Any] = []
 
@@ -465,7 +544,7 @@ def _create_visualizer_windows(manager: DesktopAppManager, js_api: JsApi) -> lis
         )
         w_main = webview.create_window(
             title="Kinetic Lyric Visualizer — Main",
-            url=f"{BASE_URL}/?screen=main&native=1",
+            url=f"{base_url}/?screen=main&native=1",
             js_api=js_api,
             x=primary.x,
             y=primary.y,
@@ -493,7 +572,7 @@ def _create_visualizer_windows(manager: DesktopAppManager, js_api: JsApi) -> lis
             )
             w_sec = webview.create_window(
                 title="Kinetic Lyric Visualizer — Secondary",
-                url=f"{BASE_URL}/?screen=secondary&native=1",
+                url=f"{base_url}/?screen=secondary&native=1",
                 js_api=js_api,
                 x=secondary.x,
                 y=secondary.y,
@@ -513,7 +592,7 @@ def _create_visualizer_windows(manager: DesktopAppManager, js_api: JsApi) -> lis
         logging.warning("No screens returned by pywebview — creating fallback primary window.")
         w_main = webview.create_window(
             title="Kinetic Lyric Visualizer — Main",
-            url=f"{BASE_URL}/?screen=main&native=1",
+            url=f"{base_url}/?screen=main&native=1",
             js_api=js_api,
             width=1280,
             height=720,
@@ -574,23 +653,67 @@ def _start_tray_icon(manager: DesktopAppManager) -> pystray.Icon:
     return icon
 
 
-def main() -> None:
+def _run_browser_mode(
+    manager: DesktopAppManager,
+    base_url: str,
+    args: argparse.Namespace,
+) -> None:
+    if args.demo:
+        manager.set_demo_enabled(True)
+    if args.url:
+        manager.load_url(args.url)
+    target_url = f"{base_url}/?screen=main"
+    if args.demo:
+        target_url += "&demo=true"
+    print(f"[Kinetic Lyric] Membuka visualizer di browser: {target_url}")
+    print("[Kinetic Lyric] Layar kedua (opsional): " + f"{base_url}/?screen=secondary")
+    print("[Kinetic Lyric] Tekan Ctrl+C untuk berhenti.")
+    try:
+        webbrowser.open(target_url)
+    except Exception as exc:
+        logging.warning("Failed to open default browser: %s", exc)
+    try:
+        while not manager.quitting:
+            time.sleep(0.4)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        manager.quit_app()
+
+
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Kinetic Lyric Visualizer Desktop App")
     parser.add_argument("--show", action="store_true", help="Show window immediately on launch")
     parser.add_argument("--demo", action="store_true", help="Start directly in Demo Mode")
-    args = parser.parse_args()
+    parser.add_argument("--url", type=str, default=None, help="Load a specific Spotify track URL")
+    parser.add_argument("--port", type=int, default=PORT, help="Preferred local server port (default: 8000)")
+    parser.add_argument("--browser", action="store_true", help="Open in default browser instead of Edge WebView2")
+    args = parser.parse_args(argv)
 
     _configure_logging()
     mutex_handle, already_running = _acquire_single_instance_mutex()
     if already_running:
-        logging.info("Existing instance detected — requesting window show and exiting.")
-        _notify_existing_instance_show()
+        logging.info("Existing instance detected — forwarding request and exiting.")
+        _notify_existing_instance_show(
+            url_to_load=args.url,
+            base_url=f"http://{HOST}:{args.port}",
+        )
         sys.exit(0)
+
+    active_port = _find_available_port(HOST, preferred=args.port)
+    base_url = f"http://{HOST}:{active_port}"
+    if active_port != args.port:
+        logging.warning(
+            "Preferred port %d is busy — using fallback port %d.", args.port, active_port
+        )
+        print(
+            f"[Info] Port {args.port} sedang dipakai aplikasi lain, otomatis beralih ke port {active_port}."
+        )
 
     config = uvicorn.Config(
         app,
         host=HOST,
-        port=PORT,
+        port=active_port,
         log_level="warning",
         log_config=None,
         access_log=False,
@@ -610,13 +733,33 @@ def main() -> None:
     )
     server_thread.start()
 
-    if not _wait_for_server(timeout_sec=8.0):
-        logging.error("FastAPI backend failed to respond at %s/api/health", BASE_URL)
+    if not _wait_for_server(base_url=base_url, timeout_sec=8.0):
+        logging.error("FastAPI backend failed to respond at %s/api/health", base_url)
+        print(f"[Error] Server lokal gagal berjalan di {base_url}. Cek desktop_app.log.")
         sys.exit(1)
 
-    logging.info("FastAPI backend ready at %s", BASE_URL)
+    logging.info("FastAPI backend ready at %s", base_url)
+
+    use_browser = bool(args.browser)
+    if not use_browser and not is_webview2_installed():
+        msg = (
+            "Microsoft Edge WebView2 Runtime belum terinstall. "
+            "Beralih ke mode browser otomatis. "
+            "(Untuk mode fullscreen native, jalankan: winget install --id Microsoft.EdgeWebView2Runtime)"
+        )
+        logging.warning(msg)
+        print(f"[Warning] {msg}")
+        use_browser = True
+
+    if use_browser:
+        try:
+            _run_browser_mode(manager, base_url, args)
+        finally:
+            _ = mutex_handle
+        return
+
     js_api = JsApi(manager)
-    manager.windows = _create_visualizer_windows(manager, js_api)
+    manager.windows = _create_visualizer_windows(manager, js_api, base_url=base_url)
 
     def _on_webview_ready() -> None:
         _start_tray_icon(manager)
@@ -627,7 +770,9 @@ def main() -> None:
 
         if args.demo:
             manager.set_demo_enabled(True)
-        if args.show or args.demo:
+        if args.url:
+            manager.load_url(args.url)
+        if args.show or args.demo or args.url:
             manager.show_windows(clear_dismiss=True)
         elif (
             manager.auto_popup_enabled
@@ -636,10 +781,11 @@ def main() -> None:
         ):
             manager.show_windows(clear_dismiss=True)
         logging.info(
-            "Desktop app ready (%d window(s), tray=%s, hotkey=%s).",
+            "Desktop app ready (%d window(s), tray=%s, hotkey=%s, url=%s).",
             len(manager.windows),
             manager.tray_active,
             manager.hotkey_registered,
+            base_url,
         )
 
     try:
@@ -648,6 +794,10 @@ def main() -> None:
             gui="edgechromium",
             debug=False,
         )
+    except Exception as exc:
+        logging.error("Edge WebView2 failed to start (%s) — falling back to browser.", exc)
+        print(f"[Warning] Edge WebView2 gagal dibuka ({exc}). Beralih ke mode browser...")
+        _run_browser_mode(manager, base_url, args)
     finally:
         manager.quit_app()
         _ = mutex_handle

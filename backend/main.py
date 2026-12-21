@@ -11,8 +11,11 @@ from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from pydantic import BaseModel
+
 from backend.lyrics import SCENES, fetch_lyrics, get_demo_payload
 from backend.smtc import SMTC_AVAILABLE, SpotifySMTCClient
+from backend.spotify_url import SpotifyUrlError, resolve_spotify_track_url
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = ROOT_DIR / "frontend"
@@ -58,6 +61,19 @@ class VisualizerController:
         self.demo_loading_until = 0.0
         self.forced_scene: str | None = None
 
+        # Direct Spotify URL playback mode (CLI --url / interactive paste fallback)
+        self.url_mode: bool = False
+        self.url_track: dict[str, Any] | None = None
+        self.url_lyrics: dict[str, Any] = {
+            "status": "none",
+            "lines": [],
+            "plain_lyrics": None,
+        }
+        self.url_duration: float = 180.0
+        self.url_paused: bool = False
+        self.url_start_mono: float = time.monotonic()
+        self.url_pause_pos: float = 0.0
+
         self.current_spotify_track_id: str | None = None
         self.current_spotify_lyrics: dict[str, Any] = {
             "status": "none",
@@ -94,6 +110,60 @@ class VisualizerController:
         elapsed = max(0.0, time.monotonic() - self.demo_start_mono)
         return elapsed % dur
 
+    def _url_position(self) -> float:
+        dur = max(1.0, float(self.url_duration or 180.0))
+        if self.url_paused:
+            return max(0.0, min(dur, self.url_pause_pos))
+        elapsed = max(0.0, time.monotonic() - self.url_start_mono)
+        return elapsed % dur
+
+    async def load_url_track(self, raw_url: str) -> dict[str, Any]:
+        meta = await resolve_spotify_track_url(raw_url)
+        self.demo_mode = False
+        self.demo_loading_until = 0.0
+        self.url_mode = True
+        self.url_track = meta
+        self.url_paused = False
+        self.url_pause_pos = 0.0
+        self.url_duration = 180.0
+        self.url_start_mono = time.monotonic()
+        self.url_lyrics = {
+            "status": "fetching",
+            "lines": [],
+            "plain_lyrics": None,
+        }
+        await self.manager.broadcast(self.build_full_state())
+
+        lyrics = await fetch_lyrics(
+            title=meta["title"],
+            artist=meta.get("artist", ""),
+            album=meta.get("album", ""),
+            duration=float(meta.get("duration") or 0.0),
+        )
+        lines = lyrics.get("lines") or []
+        if lines:
+            self.url_duration = max(15.0, float(meta.get("duration") or 0.0), float(lines[-1]["end"]) + 3.0)
+        else:
+            self.url_duration = max(15.0, float(meta.get("duration") or 180.0))
+
+        self.url_lyrics = lyrics
+        self.url_start_mono = time.monotonic()
+        self.url_pause_pos = 0.0
+        await self.manager.broadcast(self.build_full_state())
+
+        if self.on_show_request is not None:
+            try:
+                self.on_show_request()
+            except Exception:
+                pass
+
+        return {
+            "track": meta,
+            "lyrics_status": lyrics.get("status", "none"),
+            "vibe": lyrics.get("vibe"),
+            "duration": self.url_duration,
+        }
+
     def build_full_state(self) -> dict[str, Any]:
         now_mono = time.monotonic()
         if self.demo_mode:
@@ -114,6 +184,27 @@ class VisualizerController:
                 "duration": self.demo_payload["duration"],
                 "lyrics": lyrics,
                 "vibe": lyrics.get("vibe"),
+                "forced_scene": self.forced_scene,
+                "server_ts": time.time(),
+            }
+
+        if self.url_mode and self.url_track is not None:
+            lyrics_status = self.url_lyrics.get("status", "none")
+            status = (
+                "fetching"
+                if lyrics_status == "fetching"
+                else ("paused" if self.url_paused else "playing")
+            )
+            return {
+                "type": "state",
+                "mode": "url",
+                "smtc_available": SMTC_AVAILABLE,
+                "status": status,
+                "track": self.url_track,
+                "position": round(self._url_position(), 3),
+                "duration": round(float(self.url_duration), 3),
+                "lyrics": self.url_lyrics,
+                "vibe": self.url_lyrics.get("vibe"),
                 "forced_scene": self.forced_scene,
                 "server_ts": time.time(),
             }
@@ -169,6 +260,24 @@ class VisualizerController:
                 "server_ts": time.time(),
             }
 
+        if self.url_mode and self.url_track is not None:
+            lyrics_status = self.url_lyrics.get("status", "none")
+            status = (
+                "fetching"
+                if lyrics_status == "fetching"
+                else ("paused" if self.url_paused else "playing")
+            )
+            return {
+                "type": "sync",
+                "mode": "url",
+                "status": status,
+                "position": round(self._url_position(), 3),
+                "duration": round(float(self.url_duration), 3),
+                "track_id": self.url_track["id"],
+                "forced_scene": self.forced_scene,
+                "server_ts": time.time(),
+            }
+
         spotify = self.last_spotify_state
         track = spotify.get("track")
         return {
@@ -213,6 +322,7 @@ class VisualizerController:
             enabled = bool(message.get("enabled"))
             with_loading = bool(message.get("with_loading", False))
             self.demo_mode = enabled
+            self.url_mode = False
             self.demo_paused = False
             self.demo_pause_pos = 0.0
             self.demo_start_mono = time.monotonic()
@@ -220,6 +330,22 @@ class VisualizerController:
                 self.demo_loading_until = time.monotonic() + 1.4
             elif not enabled:
                 self.demo_loading_until = 0.0
+            await self.manager.broadcast(self.build_full_state())
+
+        elif cmd == "load_url":
+            raw_url = str(message.get("url") or "").strip()
+            if raw_url:
+                try:
+                    await self.load_url_track(raw_url)
+                except SpotifyUrlError as exc:
+                    await self.manager.broadcast(
+                        {"type": "error", "message": str(exc)}
+                    )
+
+        elif cmd == "exit_url_mode":
+            self.url_mode = False
+            self.url_paused = False
+            self.url_pause_pos = 0.0
             await self.manager.broadcast(self.build_full_state())
 
         elif cmd == "demo_seek":
@@ -295,6 +421,26 @@ class VisualizerController:
                     self.demo_pause_pos = pos
                     self.demo_start_mono = time.monotonic() - pos
                     await self.manager.broadcast(self.build_sync_pulse())
+            elif self.url_mode:
+                dur = max(1.0, float(self.url_duration or 180.0))
+                if action == "play_pause":
+                    if self.url_paused:
+                        self.url_paused = False
+                        self.url_start_mono = time.monotonic() - self.url_pause_pos
+                    else:
+                        self.url_pause_pos = self._url_position()
+                        self.url_paused = True
+                    await self.manager.broadcast(self.build_full_state())
+                elif action == "next_track":
+                    pos = (self._url_position() + 5.0) % dur
+                    self.url_pause_pos = pos
+                    self.url_start_mono = time.monotonic() - pos
+                    await self.manager.broadcast(self.build_sync_pulse())
+                elif action == "prev_track":
+                    pos = (self._url_position() - 5.0) % dur
+                    self.url_pause_pos = pos
+                    self.url_start_mono = time.monotonic() - pos
+                    await self.manager.broadcast(self.build_sync_pulse())
             else:
                 await self.smtc.send_media_command(action)
                 await asyncio.sleep(0.15)
@@ -352,6 +498,21 @@ class VisualizerController:
                             self.on_status_update(
                                 "demo", demo_st, self.demo_payload["track"]["id"]
                             )
+                        except Exception:
+                            pass
+                    await asyncio.sleep(0.25)
+                    continue
+
+                if self.url_mode and self.url_track is not None:
+                    await self.manager.broadcast(self.build_sync_pulse())
+                    if self.on_status_update is not None:
+                        try:
+                            url_st = (
+                                "fetching"
+                                if self.url_lyrics.get("status") == "fetching"
+                                else ("paused" if self.url_paused else "playing")
+                            )
+                            self.on_status_update("url", url_st, self.url_track["id"])
                         except Exception:
                             pass
                     await asyncio.sleep(0.25)
@@ -449,18 +610,27 @@ async def index() -> FileResponse:
 @app.get("/api/health")
 async def health() -> JSONResponse:
     spotify = controller.last_spotify_state or {}
-    active_vibe = (
-        controller.demo_payload["lyrics"].get("vibe")
-        if controller.demo_mode
-        else controller.current_spotify_lyrics.get("vibe")
-    )
+    if controller.demo_mode:
+        active_vibe = controller.demo_payload["lyrics"].get("vibe")
+        active_track = controller.demo_payload["track"]
+        active_mode = "demo"
+    elif controller.url_mode and controller.url_track is not None:
+        active_vibe = controller.url_lyrics.get("vibe")
+        active_track = controller.url_track
+        active_mode = "url"
+    else:
+        active_vibe = controller.current_spotify_lyrics.get("vibe")
+        active_track = spotify.get("track")
+        active_mode = "live"
     payload: dict[str, Any] = {
         "status": "ok",
+        "mode": active_mode,
         "smtc_available": SMTC_AVAILABLE,
         "demo_mode": controller.demo_mode,
+        "url_mode": controller.url_mode,
         "clients": len(manager.active_connections),
         "spotify_status": spotify.get("status", "standby"),
-        "spotify_track": spotify.get("track"),
+        "spotify_track": active_track,
         "vibe": active_vibe,
     }
     if controller.get_desktop_status is not None:
@@ -469,6 +639,19 @@ async def health() -> JSONResponse:
         except Exception:
             pass
     return JSONResponse(payload)
+
+
+class UrlLoadRequest(BaseModel):
+    url: str
+
+
+@app.post("/api/url")
+async def api_load_url(body: UrlLoadRequest) -> JSONResponse:
+    try:
+        info = await controller.load_url_track(body.url)
+    except SpotifyUrlError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return JSONResponse({"status": "ok", **info})
 
 
 @app.post("/api/window/toggle")
